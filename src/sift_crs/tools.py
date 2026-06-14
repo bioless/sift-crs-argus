@@ -272,6 +272,7 @@ def builtin_tool_registry() -> ToolRegistry:
         {
             "mock_parse_evtx": mock_parse_evtx,
             "mock_analyze_prefetch": mock_analyze_prefetch,
+            "mock_parse_registry_run_key": mock_parse_registry_run_key,
         },
     )
 
@@ -321,6 +322,34 @@ def mock_analyze_prefetch(
         ],
     }
     output_path = context.write_json("prefetch_analysis.json", record)
+    return ToolHandlerResult(
+        status="success",
+        output_path=output_path,
+        evidence_ids=[evidence.evidence_id],
+        warnings=[],
+    )
+
+
+def mock_parse_registry_run_key(
+    tool_input: dict[str, Any],
+    context: ToolContext,
+) -> ToolHandlerResult:
+    evidence = context.get_evidence_entry(tool_input["evidence_id"])
+    value_name = tool_input.get("value_name_filter") or "mock-autostart"
+    record = {
+        "artifact_type": "registry_run_key",
+        "evidence_id": evidence.evidence_id,
+        "source_sha256": evidence.sha256,
+        "run_keys": [
+            {
+                "hive": "HKCU",
+                "key_path": r"Software\Microsoft\Windows\CurrentVersion\Run",
+                "value_name": value_name,
+                "command": value_name,
+            }
+        ],
+    }
+    output_path = context.write_json("registry_run_key.json", record)
     return ToolHandlerResult(
         status="success",
         output_path=output_path,

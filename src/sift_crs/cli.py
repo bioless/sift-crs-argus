@@ -10,6 +10,7 @@ from sift_crs.findings import (
     FindingStore,
     candidate_from_tool_run,
 )
+from sift_crs.self_correction import SelfCorrectionLoop
 from sift_crs.tools import builtin_tool_registry
 
 
@@ -55,6 +56,21 @@ def build_parser() -> argparse.ArgumentParser:
     verifier_demo.add_argument("--analysis-root", default="analysis")
     verifier_demo.add_argument("--evidence-id", default="ev-demo")
     verifier_demo.add_argument("--program-name", default="rclone.exe")
+
+    correction_demo = subparsers.add_parser(
+        "self-correction-demo",
+        help="Run the Phase 5 bounded self-correction loop demo.",
+    )
+    correction_demo.add_argument(
+        "evidence_path",
+        nargs="?",
+        default="examples/demo_evidence.txt",
+    )
+    correction_demo.add_argument("--case-id", default="case-001")
+    correction_demo.add_argument("--analysis-root", default="analysis")
+    correction_demo.add_argument("--evidence-id", default="ev-demo")
+    correction_demo.add_argument("--program-name", default="rclone.exe")
+    correction_demo.add_argument("--max-iterations", type=int, default=2)
 
     return parser
 
@@ -145,6 +161,59 @@ def main(argv: list[str] | None = None) -> int:
                     "decision": decision,
                     "findings": str(finding_store.findings_path),
                     "verifier_report": str(finding_store.verifier_report_path),
+                    "execution_log": str(store.execution_log_path),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
+
+    if args.command == "self-correction-demo":
+        entry = store.register_evidence(
+            Path(args.evidence_path),
+            evidence_id=args.evidence_id,
+        )
+        registry = builtin_tool_registry()
+        tool_run = registry.run(
+            "mock_analyze_prefetch",
+            {
+                "case_id": args.case_id,
+                "evidence_id": entry.evidence_id,
+                "program_name_filter": args.program_name,
+            },
+            store,
+        )
+        candidate = candidate_from_tool_run(
+            tool_run,
+            finding_id=f"finding-{tool_run['tool_run_id']}-persistence",
+            claim=(
+                f"{args.program_name} persistence is present based only on "
+                "Prefetch execution output."
+            ),
+            claim_type="persistence",
+            confidence="high",
+        )
+        finding_store = FindingStore(store)
+        candidate = finding_store.write_candidate(candidate)
+        result = SelfCorrectionLoop(
+            store,
+            tool_registry=registry,
+            max_iterations=args.max_iterations,
+        ).run(candidate)
+        print(
+            json.dumps(
+                {
+                    "case_id": args.case_id,
+                    "evidence_id": entry.evidence_id,
+                    "initial_status": result.initial_decision.status,
+                    "final_status": result.final_decision.status,
+                    "final_confidence": result.final_decision.confidence,
+                    "stopped_reason": result.stopped_reason,
+                    "trace": result.trace,
+                    "findings": str(finding_store.findings_path),
+                    "verifier_report": str(finding_store.verifier_report_path),
+                    "correction_trace": str(result.trace_path),
                     "execution_log": str(store.execution_log_path),
                 },
                 indent=2,

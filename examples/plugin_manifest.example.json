@@ -2,12 +2,14 @@
   "capabilities": {
     "artifacts": [
       "evtx",
-      "prefetch"
+      "prefetch",
+      "registry_run_key"
     ],
     "supports_findings": [
       "windows_event",
       "program_execution",
-      "approximate_execution_time"
+      "approximate_execution_time",
+      "persistence"
     ]
   },
   "documentation": {
@@ -24,6 +26,12 @@
     {
       "input_schema": "schemas/mock_analyze_prefetch.input.schema.json",
       "name": "mock_analyze_prefetch",
+      "output_schema": "schemas/tool-run.schema.json",
+      "safety_class": "read_only"
+    },
+    {
+      "input_schema": "schemas/mock_parse_registry_run_key.input.schema.json",
+      "name": "mock_parse_registry_run_key",
       "output_schema": "schemas/tool-run.schema.json",
       "safety_class": "read_only"
     }

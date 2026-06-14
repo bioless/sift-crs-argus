@@ -40,6 +40,8 @@
         "finding_verifier_decision",
         "findings_written",
         "ledger_written",
+        "self_correction_iteration",
+        "self_correction_trace_written",
         "tool_run_started",
         "tool_run_completed",
         "tool_run_failed",

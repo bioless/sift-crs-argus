@@ -41,6 +41,11 @@ def read_jsonl(path: Path) -> list[dict]:
             {"program_name_filter": "rclone.exe"},
             "prefetch_analysis.json",
         ),
+        (
+            "mock_parse_registry_run_key",
+            {"value_name_filter": "rclone.exe"},
+            "registry_run_key.json",
+        ),
     ],
 )
 def test_builtin_tools_accept_registered_evidence_ids_and_validate_output(
@@ -178,10 +183,12 @@ def test_tool_manifest_loads_and_validates_against_schema() -> None:
     assert [tool["name"] for tool in manifest["mcp_tools"]] == [
         "mock_parse_evtx",
         "mock_analyze_prefetch",
+        "mock_parse_registry_run_key",
     ]
     assert builtin_tool_registry().tool_names() == [
         "mock_analyze_prefetch",
         "mock_parse_evtx",
+        "mock_parse_registry_run_key",
     ]
 
 
