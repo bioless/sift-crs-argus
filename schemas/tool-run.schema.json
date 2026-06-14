@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SIFT-CRS Tool Run",
+  "type": "object",
+  "required": [
+    "tool_run_id",
+    "case_id",
+    "tool_name",
+    "status",
+    "started_at",
+    "output_path"
+  ],
+  "properties": {
+    "tool_run_id": {
+      "type": "string"
+    },
+    "case_id": {
+      "type": "string"
+    },
+    "tool_name": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "success",
+        "failure",
+        "partial"
+      ]
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "completed_at": {
+      "type": "string"
+    },
+    "output_path": {
+      "type": "string"
+    },
+    "evidence_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}
