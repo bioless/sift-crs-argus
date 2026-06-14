@@ -36,10 +36,14 @@
         "demo_completed",
         "evidence_registered",
         "evidence_registration_reused",
+        "finding_candidate_written",
+        "finding_verifier_decision",
+        "findings_written",
         "ledger_written",
         "tool_run_started",
         "tool_run_completed",
-        "tool_run_failed"
+        "tool_run_failed",
+        "verifier_report_written"
       ]
     },
     "occurred_at": {

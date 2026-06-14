@@ -5,6 +5,12 @@ import json
 from pathlib import Path
 
 from sift_crs.evidence import CaseStore
+from sift_crs.findings import (
+    DeterministicVerifier,
+    FindingStore,
+    candidate_from_tool_run,
+)
+from sift_crs.tools import builtin_tool_registry
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,6 +41,20 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--case-id", default="case-001")
     demo.add_argument("--analysis-root", default="analysis")
     demo.add_argument("--evidence-id")
+
+    verifier_demo = subparsers.add_parser(
+        "verifier-demo",
+        help="Run a Phase 4 candidate finding and deterministic verifier demo.",
+    )
+    verifier_demo.add_argument(
+        "evidence_path",
+        nargs="?",
+        default="examples/demo_evidence.txt",
+    )
+    verifier_demo.add_argument("--case-id", default="case-001")
+    verifier_demo.add_argument("--analysis-root", default="analysis")
+    verifier_demo.add_argument("--evidence-id", default="ev-demo")
+    verifier_demo.add_argument("--program-name", default="rclone.exe")
 
     return parser
 
@@ -78,6 +98,53 @@ def main(argv: list[str] | None = None) -> int:
                     "case_id": args.case_id,
                     "evidence_id": entry.evidence_id,
                     "evidence_ledger": str(store.ledger_path),
+                    "execution_log": str(store.execution_log_path),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
+
+    if args.command == "verifier-demo":
+        entry = store.register_evidence(
+            Path(args.evidence_path),
+            evidence_id=args.evidence_id,
+        )
+        registry = builtin_tool_registry()
+        tool_run = registry.run(
+            "mock_analyze_prefetch",
+            {
+                "case_id": args.case_id,
+                "evidence_id": entry.evidence_id,
+                "program_name_filter": args.program_name,
+            },
+            store,
+        )
+        candidate = candidate_from_tool_run(
+            tool_run,
+            finding_id=f"finding-{tool_run['tool_run_id']}-persistence",
+            claim=(
+                f"{args.program_name} persistence is present based only on "
+                "Prefetch execution output."
+            ),
+            claim_type="persistence",
+            confidence="high",
+        )
+        finding_store = FindingStore(store)
+        candidate = finding_store.write_candidate(candidate)
+        verifier_report = DeterministicVerifier(store).verify_all([candidate])
+        decision = verifier_report["decisions"][0]
+        print(
+            json.dumps(
+                {
+                    "case_id": args.case_id,
+                    "evidence_id": entry.evidence_id,
+                    "tool_run_id": tool_run["tool_run_id"],
+                    "candidate_finding_id": candidate.finding_id,
+                    "decision": decision,
+                    "findings": str(finding_store.findings_path),
+                    "verifier_report": str(finding_store.verifier_report_path),
                     "execution_log": str(store.execution_log_path),
                 },
                 indent=2,

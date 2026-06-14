@@ -1,13 +1,15 @@
 {
   "case_id": "case-001",
-  "claim": "The demo evidence fixture was registered for analysis.",
+  "claim": "rclone.exe execution was observed in Prefetch output.",
+  "claim_type": "program_execution",
   "confidence": "medium",
   "evidence_refs": [
     "ev-demo"
   ],
   "finding_id": "finding-demo-001",
+  "source_tool_run_id": "tool-run-demo-001",
   "status": "candidate",
   "verifier_notes": [
-    "Phase 1/2 examples do not confirm claims."
+    "Candidate finding pending deterministic verifier review."
   ]
 }

@@ -15,17 +15,21 @@ No verifier pass -> no confirmed claim.
 No execution log -> no report inclusion.
 ```
 
-This repository currently implements Phase 1 and Phase 2 only:
+This repository currently implements Phases 1 through 4:
 
 - repository and Python package skeleton
 - JSON Schemas and validating example JSON files
 - evidence registration with SHA-256 hashing
 - evidence ledger writing
 - append-only execution log JSONL
-- deterministic unit tests for schemas and evidence registration
+- typed mock forensic tools with schema-validated inputs and outputs
+- candidate finding generation from tool output
+- deterministic verifier decisions for finding status and confidence
+- deterministic unit tests for schemas, evidence registration, typed tools, and
+  verifier behavior
 
-It does not implement forensic parsers, arbitrary shell execution, a verifier,
-report generation, or a web UI yet.
+It does not implement arbitrary shell execution, self-correction, final report
+generation, or a web UI yet.
 
 ## Local Setup
 
@@ -42,7 +46,7 @@ python -m pip install -e '.[test]'
 Run the test suite:
 
 ```bash
-python -m pytest
+python3 -m pytest -q
 ```
 
 For a no-install checkout using the system packages already on this box, prefix
@@ -80,6 +84,33 @@ python -m sift_crs register-evidence /path/to/evidence.bin --case-id case-001 --
 Registration reads evidence bytes to compute SHA-256 and file size. It does not
 write to the evidence path. Mutable project outputs are kept under the selected
 analysis root.
+
+## Verifier Demo
+
+Run the Phase 4 verifier demo:
+
+```bash
+PYTHONPATH=src python3 -m sift_crs verifier-demo examples/demo_evidence.txt --case-id case-001 --analysis-root analysis --evidence-id ev-demo
+```
+
+The demo registers evidence, runs the typed `mock_analyze_prefetch` tool, writes
+a candidate finding that overclaims persistence from Prefetch execution output,
+and deterministically downgrades it. Expected outputs include:
+
+```text
+analysis/
+  case-001/
+    evidence_ledger.json
+    execution_log.jsonl
+    findings.json
+    verifier_report.json
+    tool_runs/
+```
+
+Verifier decisions are appended to `execution_log.jsonl` as
+`finding_verifier_decision` events. Rejected findings are not reportable;
+report-facing findings are limited to `verified`, `downgraded`, or
+`needs_human_review`.
 
 ## Schema Examples
 
