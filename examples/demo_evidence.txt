@@ -1,0 +1,2 @@
+SIFT-CRS demo evidence fixture.
+This file is intentionally small and harmless.

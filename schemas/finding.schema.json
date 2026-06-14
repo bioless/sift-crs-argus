@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SIFT-CRS Finding",
+  "$id": "finding.schema.json",
   "type": "object",
   "required": [
     "finding_id",
@@ -12,13 +13,17 @@
   ],
   "properties": {
     "finding_id": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
     },
     "case_id": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:-]+$"
     },
     "claim": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
     },
     "status": {
       "enum": [
@@ -41,8 +46,10 @@
     },
     "evidence_refs": {
       "type": "array",
+      "minItems": 1,
       "items": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1
       }
     },
     "verifier_notes": {
@@ -52,5 +59,29 @@
       }
     }
   },
-  "additionalProperties": true
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "confidence": {
+            "const": "confirmed"
+          }
+        },
+        "required": [
+          "confidence"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": "verified"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": false
 }

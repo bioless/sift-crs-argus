@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SIFT-CRS Evidence",
+  "$id": "evidence.schema.json",
   "type": "object",
   "required": [
     "evidence_id",
@@ -8,32 +9,39 @@
     "path",
     "sha256",
     "size_bytes",
-    "registered_at"
+    "registered_at",
+    "read_only_intent"
   ],
   "properties": {
     "evidence_id": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:-]+$"
     },
     "case_id": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:-]+$"
     },
     "path": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
     },
     "sha256": {
       "type": "string",
-      "pattern": "^[a-fA-F0-9]{64}$"
+      "pattern": "^[a-f0-9]{64}$"
     },
     "size_bytes": {
       "type": "integer",
       "minimum": 0
     },
     "registered_at": {
-      "type": "string"
+      "type": "string",
+      "format": "date-time"
     },
     "read_only_intent": {
-      "type": "boolean"
+      "const": true
     }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sift-crs-argus"
+version = "0.1.0"
+description = "Phase 1/2 prototype for SIFT-CRS evidence registration and audit logging."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+test = [
+  "jsonschema>=4",
+  "pytest>=7"
+]
+
+[project.scripts]
+sift-crs = "sift_crs.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -1,0 +1,9 @@
+{
+  "case_id": "case-001",
+  "evidence_id": "ev-demo",
+  "path": "/evidence/demo_evidence.txt",
+  "read_only_intent": true,
+  "registered_at": "2026-06-14T00:00:00Z",
+  "sha256": "28bafb8f38663bfca35274a30cc125cdb1fb854ad28ffc411fbe459a19379540",
+  "size_bytes": 79
+}

@@ -1,0 +1,13 @@
+{
+  "case_id": "case-001",
+  "completed_at": "2026-06-14T00:00:02Z",
+  "evidence_ids": [
+    "ev-demo"
+  ],
+  "output_path": "analysis/case-001/tool_runs/mock-output.json",
+  "started_at": "2026-06-14T00:00:01Z",
+  "status": "success",
+  "tool_name": "mock_future_tool",
+  "tool_run_id": "tool-run-demo-001",
+  "warnings": []
+}

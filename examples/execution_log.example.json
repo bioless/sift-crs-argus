@@ -1,0 +1,15 @@
+{
+  "actor": "sift_crs",
+  "case_id": "case-001",
+  "details": {
+    "evidence_id": "ev-demo",
+    "path": "/evidence/demo_evidence.txt",
+    "sha256": "28bafb8f38663bfca35274a30cc125cdb1fb854ad28ffc411fbe459a19379540",
+    "size_bytes": 79
+  },
+  "event_id": "log-case-001-000002",
+  "event_type": "evidence_registered",
+  "occurred_at": "2026-06-14T00:00:01Z",
+  "schema_version": "1.0",
+  "sequence": 2
+}
