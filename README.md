@@ -15,7 +15,7 @@ No verifier pass -> no confirmed claim.
 No execution log -> no report inclusion.
 ```
 
-This repository currently implements Phases 1 through 5:
+This repository currently implements Phases 1 through 6:
 
 - repository and Python package skeleton
 - JSON Schemas and validating example JSON files
@@ -26,11 +26,14 @@ This repository currently implements Phases 1 through 5:
 - candidate finding generation from tool output
 - deterministic verifier decisions for finding status and confidence
 - bounded deterministic self-correction with targeted typed-tool follow-up
+- structured markdown investigative report generation from verified and
+  downgraded findings only
+- audit-package export containing the report, ledgers, verifier output, and
+  append-only execution log
 - deterministic unit tests for schemas, evidence registration, typed tools, and
-  verifier/self-correction behavior
+  verifier/self-correction/reporting behavior
 
-It does not implement arbitrary shell execution, final report generation, or a
-web UI yet.
+It does not implement arbitrary shell execution or a web UI.
 
 ## Local Setup
 
@@ -143,6 +146,60 @@ Correction actions are appended to `execution_log.jsonl` as
 `self_correction_iteration` events. Each event records the iteration index,
 trigger, typed action selected, and outcome. The hard `--max-iterations` cap
 prevents runaway correction attempts.
+
+## Report Generation
+
+Generate the Phase 6 structured investigative report after verifier or
+self-correction output exists:
+
+```bash
+PYTHONPATH=src python3 -m sift_crs report --case-id case-001 --analysis-root analysis --reports-root reports
+```
+
+Expected output:
+
+```text
+reports/
+  case-001/
+    final_report.md
+```
+
+The report is a narrative, not a raw execution log. It includes:
+
+- an executive summary
+- a structured investigative narrative built only from `verified` and
+  `downgraded` findings
+- a findings table with evidence-ID links and selected audit-log links
+- a self-correction summary
+- an evidence appendix with ID, path, SHA-256, size, and read-only intent
+
+Rejected findings are excluded from report conclusions.
+
+## Audit Package Export
+
+Bundle the case audit artifacts into one export directory:
+
+```bash
+PYTHONPATH=src python3 -m sift_crs audit-package --case-id case-001 --analysis-root analysis --reports-root reports --export-root exports
+```
+
+Expected output:
+
+```text
+exports/
+  case-001/
+    audit_package/
+      evidence_ledger.json
+      execution_log.jsonl
+      findings.json
+      verifier_report.json
+      correction_trace.json
+      final_report.md
+```
+
+The export command regenerates `final_report.md` first, appends an
+`audit_package_exported` event, and copies the append-only execution log into the
+package.
 
 ## Schema Examples
 

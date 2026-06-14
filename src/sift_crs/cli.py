@@ -10,6 +10,7 @@ from sift_crs.findings import (
     FindingStore,
     candidate_from_tool_run,
 )
+from sift_crs.reporting import export_audit_package, generate_markdown_report
 from sift_crs.self_correction import SelfCorrectionLoop
 from sift_crs.tools import builtin_tool_registry
 
@@ -71,6 +72,23 @@ def build_parser() -> argparse.ArgumentParser:
     correction_demo.add_argument("--evidence-id", default="ev-demo")
     correction_demo.add_argument("--program-name", default="rclone.exe")
     correction_demo.add_argument("--max-iterations", type=int, default=2)
+
+    report = subparsers.add_parser(
+        "report",
+        help="Generate the Phase 6 structured investigative markdown report.",
+    )
+    report.add_argument("--case-id", required=True)
+    report.add_argument("--analysis-root", default="analysis")
+    report.add_argument("--reports-root", default="reports")
+
+    audit_package = subparsers.add_parser(
+        "audit-package",
+        help="Export report, ledgers, verifier output, and logs into one directory.",
+    )
+    audit_package.add_argument("--case-id", required=True)
+    audit_package.add_argument("--analysis-root", default="analysis")
+    audit_package.add_argument("--reports-root", default="reports")
+    audit_package.add_argument("--export-root", default="exports")
 
     return parser
 
@@ -215,6 +233,42 @@ def main(argv: list[str] | None = None) -> int:
                     "verifier_report": str(finding_store.verifier_report_path),
                     "correction_trace": str(result.trace_path),
                     "execution_log": str(store.execution_log_path),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
+
+    if args.command == "report":
+        result = generate_markdown_report(
+            store,
+            reports_root=Path(args.reports_root),
+        )
+        print(
+            json.dumps(
+                {
+                    "case_id": args.case_id,
+                    **result.to_dict(),
+                    "execution_log": str(store.execution_log_path),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
+
+    if args.command == "audit-package":
+        result = export_audit_package(
+            store,
+            reports_root=Path(args.reports_root),
+            export_root=Path(args.export_root),
+        )
+        print(
+            json.dumps(
+                {
+                    "case_id": args.case_id,
+                    **result.to_dict(),
                 },
                 indent=2,
                 sort_keys=True,
