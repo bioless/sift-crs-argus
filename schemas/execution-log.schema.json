@@ -36,7 +36,10 @@
         "demo_completed",
         "evidence_registered",
         "evidence_registration_reused",
-        "ledger_written"
+        "ledger_written",
+        "tool_run_started",
+        "tool_run_completed",
+        "tool_run_failed"
       ]
     },
     "occurred_at": {

@@ -138,6 +138,18 @@ class CaseStore:
         )
         return entry
 
+    def load_ledger(self) -> dict[str, Any]:
+        if not self.ledger_path.exists():
+            return self.init_case()
+        return self._load_ledger()
+
+    def get_evidence_entry(self, evidence_id: str) -> EvidenceEntry:
+        ledger = self.load_ledger()
+        entry = self._find_entry(ledger, evidence_id)
+        if entry is None:
+            raise ValueError(f"unknown evidence_id: {evidence_id!r}")
+        return EvidenceEntry.from_dict(entry)
+
     def _empty_ledger(self) -> dict[str, Any]:
         return {
             "schema_version": "1.0",

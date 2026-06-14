@@ -1,9 +1,11 @@
 {
   "capabilities": {
     "artifacts": [
+      "evtx",
       "prefetch"
     ],
     "supports_findings": [
+      "windows_event",
       "program_execution",
       "approximate_execution_time"
     ]
@@ -14,9 +16,15 @@
   },
   "mcp_tools": [
     {
-      "input_schema": "schemas/analyze_prefetch.input.schema.json",
-      "name": "analyze_prefetch",
-      "output_schema": "schemas/analyze_prefetch.output.schema.json",
+      "input_schema": "schemas/mock_parse_evtx.input.schema.json",
+      "name": "mock_parse_evtx",
+      "output_schema": "schemas/tool-run.schema.json",
+      "safety_class": "read_only"
+    },
+    {
+      "input_schema": "schemas/mock_analyze_prefetch.input.schema.json",
+      "name": "mock_analyze_prefetch",
+      "output_schema": "schemas/tool-run.schema.json",
       "safety_class": "read_only"
     }
   ],
@@ -38,7 +46,7 @@
   "plugin": {
     "author": "example",
     "license": "Apache-2.0",
-    "name": "windows-prefetch",
+    "name": "mock-forensic-tools",
     "type": "artifact_parser",
     "version": "0.1.0"
   },
