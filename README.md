@@ -22,7 +22,8 @@ This repository currently implements Phases 1 through 6:
 - evidence registration with SHA-256 hashing
 - evidence ledger writing
 - append-only execution log JSONL
-- typed mock forensic tools with schema-validated inputs and outputs
+- typed mock forensic tools and one real EVTX parser wrapper with
+  schema-validated inputs and outputs
 - candidate finding generation from tool output
 - deterministic verifier decisions for finding status and confidence
 - bounded deterministic self-correction with targeted typed-tool follow-up
@@ -115,6 +116,46 @@ Verifier decisions are appended to `execution_log.jsonl` as
 `finding_verifier_decision` events. Rejected findings are not reportable;
 report-facing findings are limited to `verified`, `downgraded`, or
 `needs_human_review`.
+
+## Real EVTX Parser
+
+`parse_evtx_real` is a typed read-only wrapper around python-evtx's
+`evtx_dump`. It accepts only a registered `evidence_id`; raw evidence paths are
+rejected by the input schema.
+
+The wrapper looks for `evtx_dump` or `evtx_dump.py` on `PATH`, then in
+`~/.local/bin`, then at `/usr/local/bin/evtx_dump.py`. It runs the binary as a
+read-only subprocess against the registered evidence path and writes normalized
+JSON only under the case analysis `tool_runs/` directory.
+
+Example:
+
+```bash
+PYTHONPATH=src python3 -m sift_crs register-evidence /cases/security.evtx --case-id case-001 --analysis-root analysis --evidence-id ev-security
+```
+
+```bash
+PYTHONPATH=src python3 - <<'PY'
+from pathlib import Path
+from sift_crs.evidence import CaseStore
+from sift_crs.tools import builtin_tool_registry
+
+store = CaseStore(Path("analysis"), "case-001")
+tool_run = builtin_tool_registry().run(
+    "parse_evtx_real",
+    {"case_id": "case-001", "evidence_id": "ev-security"},
+    store,
+)
+print(tool_run["status"])
+print(tool_run["output_path"])
+PY
+```
+
+The parser output contains `artifact_type`, `evidence_id`, source SHA-256,
+record count, and normalized records with EventID, channel, provider, timestamp,
+and source record metadata. If `evtx_dump` is missing, the file is empty, the
+input is not `.evtx`, or the subprocess fails, the typed tool-run returns
+`status: failure` and writes a structured failure artifact instead of crashing.
 
 ## Self-Correction Demo
 

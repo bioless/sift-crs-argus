@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from xml.etree import ElementTree
 
 from sift_crs.audit import utc_now_iso
 from sift_crs.evidence import CaseStore, EvidenceEntry
@@ -13,6 +17,8 @@ from sift_crs.schema_validation import PROJECT_ROOT, SCHEMA_ROOT, load_json, val
 
 
 ToolHandler = Callable[[dict[str, Any], "ToolContext"], "ToolHandlerResult"]
+EVTX_DUMP_NAMES = ("evtx_dump", "evtx_dump.py")
+EVTX_DUMP_SYSTEM_CANDIDATES = (Path("/usr/local/bin/evtx_dump.py"),)
 
 
 class ToolError(Exception):
@@ -271,6 +277,7 @@ def builtin_tool_registry() -> ToolRegistry:
         PROJECT_ROOT / "examples" / "plugin_manifest.example.json",
         {
             "mock_parse_evtx": mock_parse_evtx,
+            "parse_evtx_real": parse_evtx_real,
             "mock_analyze_prefetch": mock_analyze_prefetch,
             "mock_parse_registry_run_key": mock_parse_registry_run_key,
         },
@@ -301,6 +308,348 @@ def mock_parse_evtx(
         evidence_ids=[evidence.evidence_id],
         warnings=[],
     )
+
+
+def parse_evtx_real(
+    tool_input: dict[str, Any],
+    context: ToolContext,
+) -> ToolHandlerResult:
+    evidence = context.get_evidence_entry(tool_input["evidence_id"])
+    output_name = "parsed_evtx_real.json"
+
+    if evidence.size_bytes == 0:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="empty_file",
+            message="registered evidence is empty",
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=["empty file"],
+        )
+
+    if Path(evidence.path).suffix.lower() != ".evtx":
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="invalid_extension",
+            message="registered evidence path does not have a .evtx suffix",
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=["input is not a .evtx file"],
+        )
+
+    binary = find_evtx_dump_binary()
+    if binary is None:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="binary_not_found",
+            message=(
+                "evtx_dump was not found on PATH, ~/.local/bin, or "
+                "/usr/local/bin/evtx_dump.py"
+            ),
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=["evtx_dump not found"],
+        )
+
+    command = evtx_dump_command(binary, Path(evidence.path))
+    try:
+        completed = subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except OSError as exc:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="subprocess_error",
+            message=str(exc),
+            binary=str(binary),
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=[f"evtx_dump subprocess error: {exc}"],
+        )
+    except subprocess.TimeoutExpired as exc:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="subprocess_timeout",
+            message=str(exc),
+            binary=str(binary),
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=["evtx_dump timed out"],
+        )
+
+    stderr = completed.stderr.strip()
+    if completed.returncode != 0:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="subprocess_error",
+            message=stderr or f"evtx_dump exited with code {completed.returncode}",
+            binary=str(binary),
+            returncode=completed.returncode,
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=[stderr or f"evtx_dump exited with code {completed.returncode}"],
+        )
+
+    stdout = completed.stdout.strip()
+    if not stdout:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="empty_output",
+            message="evtx_dump produced no XML records",
+            binary=str(binary),
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=["evtx_dump produced no records"],
+        )
+
+    try:
+        records = parse_evtx_xml_records(stdout)
+    except ElementTree.ParseError as exc:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="invalid_evtx_or_xml",
+            message=str(exc),
+            binary=str(binary),
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=[f"could not parse evtx_dump XML: {exc}"],
+        )
+
+    if not records:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            error_type="no_event_records",
+            message="evtx_dump output contained no Event records",
+            binary=str(binary),
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=["evtx_dump output contained no Event records"],
+        )
+
+    payload = {
+        "artifact_type": "evtx",
+        "parser": {
+            "name": "evtx_dump",
+            "binary": str(binary),
+        },
+        "evidence_id": evidence.evidence_id,
+        "source_sha256": evidence.sha256,
+        "record_count": len(records),
+        "records": records,
+    }
+    output_path = context.write_json(output_name, payload)
+    warnings = []
+    if stderr:
+        warnings.append(stderr)
+    return ToolHandlerResult(
+        status="success",
+        output_path=output_path,
+        evidence_ids=[evidence.evidence_id],
+        warnings=warnings,
+    )
+
+
+def find_evtx_dump_binary(
+    *,
+    path_env: str | None = None,
+    home: Path | None = None,
+    system_candidates: tuple[Path, ...] = EVTX_DUMP_SYSTEM_CANDIDATES,
+) -> Path | None:
+    path_env = os.environ.get("PATH", "") if path_env is None else path_env
+    for directory in path_env.split(os.pathsep):
+        if not directory:
+            continue
+        for name in EVTX_DUMP_NAMES:
+            candidate = Path(directory) / name
+            if is_executable_file(candidate):
+                return candidate
+
+    home = Path.home() if home is None else home
+    for name in EVTX_DUMP_NAMES:
+        candidate = home / ".local" / "bin" / name
+        if is_executable_file(candidate):
+            return candidate
+
+    for candidate in system_candidates:
+        if is_executable_file(candidate):
+            return candidate
+    return None
+
+
+def is_executable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def evtx_dump_command(binary: Path, evidence_path: Path) -> list[str]:
+    if os.access(binary, os.X_OK):
+        return [str(binary), str(evidence_path)]
+    return [sys.executable, str(binary), str(evidence_path)]
+
+
+def write_evtx_failure(
+    context: ToolContext,
+    evidence: EvidenceEntry,
+    output_name: str,
+    *,
+    error_type: str,
+    message: str,
+    binary: str | None = None,
+    returncode: int | None = None,
+) -> Path:
+    error: dict[str, Any] = {
+        "type": error_type,
+        "message": message,
+    }
+    if binary is not None:
+        error["binary"] = binary
+    if returncode is not None:
+        error["returncode"] = returncode
+    return context.write_json(
+        output_name,
+        {
+            "artifact_type": "evtx",
+            "parser": {
+                "name": "evtx_dump",
+                "binary": binary,
+            },
+            "evidence_id": evidence.evidence_id,
+            "source_sha256": evidence.sha256,
+            "status": "failure",
+            "record_count": 0,
+            "records": [],
+            "error": error,
+        },
+    )
+
+
+def parse_evtx_xml_records(xml_text: str) -> list[dict[str, Any]]:
+    root = parse_evtx_xml_document(xml_text)
+    if local_name(root.tag) == "Event":
+        events = [root]
+    else:
+        events = [
+            element for element in root.iter() if local_name(element.tag) == "Event"
+        ]
+
+    return [normalize_evtx_event(event) for event in events]
+
+
+def parse_evtx_xml_document(xml_text: str) -> ElementTree.Element:
+    try:
+        return ElementTree.fromstring(xml_text)
+    except ElementTree.ParseError:
+        wrapped = re.sub(r"<\?xml[^>]*\?>", "", xml_text).strip()
+        return ElementTree.fromstring(f"<Events>{wrapped}</Events>")
+
+
+def normalize_evtx_event(event: ElementTree.Element) -> dict[str, Any]:
+    system = first_child(event, "System")
+    provider = first_child(system, "Provider") if system is not None else None
+    event_id = text_of(first_child(system, "EventID")) if system is not None else None
+    channel = text_of(first_child(system, "Channel")) if system is not None else None
+    record_number = (
+        text_of(first_child(system, "EventRecordID")) if system is not None else None
+    )
+    time_created = first_child(system, "TimeCreated") if system is not None else None
+    timestamp = (
+        time_created.attrib.get("SystemTime") if time_created is not None else None
+    )
+
+    return {
+        "event_id": coerce_int(event_id),
+        "channel": channel,
+        "provider": provider.attrib.get("Name") if provider is not None else None,
+        "timestamp": timestamp,
+        "source": {
+            "record_number": coerce_int(record_number),
+            "record_offset": coerce_int(
+                event.attrib.get("offset") or event.attrib.get("record_offset")
+            ),
+        },
+    }
+
+
+def first_child(
+    element: ElementTree.Element | None,
+    child_name: str,
+) -> ElementTree.Element | None:
+    if element is None:
+        return None
+    for child in list(element):
+        if local_name(child.tag) == child_name:
+            return child
+    return None
+
+
+def text_of(element: ElementTree.Element | None) -> str | None:
+    if element is None or element.text is None:
+        return None
+    text = element.text.strip()
+    return text or None
+
+
+def local_name(tag: str) -> str:
+    if "}" in tag:
+        return tag.rsplit("}", 1)[1]
+    return tag
+
+
+def coerce_int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
 
 
 def mock_analyze_prefetch(
