@@ -15,7 +15,8 @@
   "properties": {
     "tool_run_id": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:-]+$"
     },
     "case_id": {
       "type": "string",

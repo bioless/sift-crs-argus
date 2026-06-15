@@ -12,7 +12,7 @@ from typing import Any, Callable
 from xml.etree import ElementTree
 
 from sift_crs.audit import utc_now_iso
-from sift_crs.evidence import CaseStore, EvidenceEntry
+from sift_crs.evidence import CaseStore, EvidenceEntry, validate_identifier
 from sift_crs.schema_validation import PROJECT_ROOT, SCHEMA_ROOT, load_json, validate_json
 
 
@@ -125,6 +125,7 @@ class ToolRegistry:
         tool_run_id: str | None = None,
     ) -> dict[str, Any]:
         tool_run_id = tool_run_id or default_tool_run_id(tool_name)
+        validate_identifier(tool_run_id, "tool_run_id")
         if tool_name not in self._tools:
             case_store.log.append(
                 case_id=case_store.case_id,

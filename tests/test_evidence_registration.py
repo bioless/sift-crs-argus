@@ -114,3 +114,23 @@ def test_duplicate_registration_reuses_identical_evidence_entry(tmp_path: Path) 
     assert read_jsonl(store.execution_log_path)[-1]["event_type"] == (
         "evidence_registration_reused"
     )
+
+
+def test_case_id_and_evidence_id_reject_path_like_identifiers(tmp_path: Path) -> None:
+    evidence = tmp_path / "demo.bin"
+    evidence.write_bytes(b"registered evidence\n")
+
+    try:
+        CaseStore(tmp_path / "analysis", "../case-escape")
+    except ValueError as exc:
+        assert "case_id" in str(exc)
+    else:
+        raise AssertionError("path-like case_id should have been rejected")
+
+    store = CaseStore(tmp_path / "analysis", "case-test")
+    try:
+        store.register_evidence(evidence, evidence_id="../ev-escape")
+    except ValueError as exc:
+        assert "evidence_id" in str(exc)
+    else:
+        raise AssertionError("path-like evidence_id should have been rejected")

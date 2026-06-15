@@ -11,6 +11,7 @@ from sift_crs.findings import (
     candidate_from_tool_run,
 )
 from sift_crs.reporting import export_audit_package, generate_markdown_report
+from sift_crs.schema_validation import SCHEMA_ROOT, validate_json
 from sift_crs.self_correction import SelfCorrectionLoop
 from sift_crs.tools import builtin_tool_registry
 
@@ -103,6 +104,8 @@ def test_markdown_report_excludes_rejected_conclusions_and_links_evidence_and_lo
 
     events = read_jsonl(store.execution_log_path)
     assert events[-1]["event_type"] == "report_generated"
+    for event in events:
+        validate_json(event, SCHEMA_ROOT / "execution-log.schema.json")
 
 
 def test_report_summarizes_self_correction_transition(tmp_path: Path) -> None:
@@ -159,6 +162,8 @@ def test_audit_package_exports_report_ledgers_logs_and_verifier_outputs(
     event_types = [event["event_type"] for event in package_events]
     assert "report_generated" in event_types
     assert "audit_package_exported" in event_types
+    for event in package_events:
+        validate_json(event, SCHEMA_ROOT / "execution-log.schema.json")
 
 
 def test_report_and_audit_package_cli_commands(tmp_path: Path) -> None:

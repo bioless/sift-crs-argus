@@ -114,6 +114,22 @@ def test_tool_input_rejects_raw_paths(tmp_path: Path) -> None:
         )
 
 
+def test_tool_run_id_rejects_path_like_identifier(tmp_path: Path) -> None:
+    evidence = tmp_path / "evidence.bin"
+    evidence.write_bytes(b"registered evidence\n")
+
+    store = CaseStore(tmp_path / "analysis", "case-test")
+    store.register_evidence(evidence, evidence_id="ev-demo")
+
+    with pytest.raises(ValueError, match="tool_run_id"):
+        builtin_tool_registry().run(
+            "mock_parse_evtx",
+            {"case_id": store.case_id, "evidence_id": "ev-demo"},
+            store,
+            tool_run_id="../tool-run-escape",
+        )
+
+
 def test_tools_cannot_write_to_evidence_paths(tmp_path: Path) -> None:
     evidence = tmp_path / "evidence.bin"
     evidence.write_bytes(b"original evidence\n")
