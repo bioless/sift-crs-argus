@@ -182,6 +182,7 @@ def test_tool_manifest_loads_and_validates_against_schema() -> None:
 
     assert [tool["name"] for tool in manifest["mcp_tools"]] == [
         "mock_parse_evtx",
+        "parse_evtx_real",
         "mock_analyze_prefetch",
         "mock_parse_registry_run_key",
     ]
@@ -189,6 +190,7 @@ def test_tool_manifest_loads_and_validates_against_schema() -> None:
         "mock_analyze_prefetch",
         "mock_parse_evtx",
         "mock_parse_registry_run_key",
+        "parse_evtx_real",
     ]
 
 

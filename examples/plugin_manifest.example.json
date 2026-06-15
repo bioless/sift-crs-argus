@@ -24,6 +24,12 @@
       "safety_class": "read_only"
     },
     {
+      "input_schema": "schemas/parse_evtx_real.input.schema.json",
+      "name": "parse_evtx_real",
+      "output_schema": "schemas/tool-run.schema.json",
+      "safety_class": "read_only"
+    },
+    {
       "input_schema": "schemas/mock_analyze_prefetch.input.schema.json",
       "name": "mock_analyze_prefetch",
       "output_schema": "schemas/tool-run.schema.json",
