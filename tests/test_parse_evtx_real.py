@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 from jsonschema import ValidationError
 
-from sift_crs.evidence import CaseStore
+from sift_crs.evidence import CaseStore, sha256_file
 from sift_crs.schema_validation import SCHEMA_ROOT, validate_json
-from sift_crs.tools import builtin_tool_registry, find_evtx_dump_binary
+from sift_crs.tools import (
+    EvtxDumpParser,
+    builtin_tool_registry,
+    evtx_dump_command,
+    find_evtx_dump_binary,
+    find_evtx_dump_parser,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,8 +28,15 @@ def read_json(path: Path) -> dict:
 
 def write_fake_binary(path: Path, body: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/usr/bin/python3\n" + body, encoding="utf-8")
+    path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
     path.chmod(0o755)
+    return path
+
+
+def write_fake_script(path: Path, body: str, mode: int = 0o755) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+    path.chmod(mode)
     return path
 
 
@@ -50,41 +64,57 @@ def test_parse_evtx_real_rejects_raw_paths(tmp_path: Path) -> None:
         )
 
 
-def test_evtx_dump_binary_lookup_checks_path_home_and_system_locations(
+def test_evtx_dump_lookup_ignores_path_and_prefers_current_python_module(
     tmp_path: Path,
 ) -> None:
     path_binary = write_fake_binary(tmp_path / "path-bin" / "evtx_dump", "pass\n")
-    assert (
-        find_evtx_dump_binary(
-            path_env=str(path_binary.parent),
-            home=tmp_path / "empty-home",
-            system_candidates=(),
-        )
-        == path_binary
-    )
-
-    home_binary = write_fake_binary(
-        tmp_path / "home" / ".local" / "bin" / "evtx_dump.py",
+    trusted_script = write_fake_script(
+        tmp_path / "usr-local" / "evtx_dump.py",
         "pass\n",
     )
-    assert (
-        find_evtx_dump_binary(
-            path_env="",
-            home=tmp_path / "home",
-            system_candidates=(),
-        )
-        == home_binary
+
+    assert find_evtx_dump_parser(
+        path_env=str(path_binary.parent),
+        home=tmp_path / "home",
+        module_candidates=(),
+        system_candidates=(),
+    ) is None
+
+    parser = find_evtx_dump_parser(
+        path_env=str(path_binary.parent),
+        module_candidates=("json",),
+        system_candidates=(trusted_script,),
+    )
+    assert parser is not None
+    assert parser.resolution == "python_module"
+    assert parser.command_prefix == [sys.executable, "-m", "json"]
+
+
+def test_evtx_dump_lookup_runs_readable_trusted_python_script_with_interpreter(
+    tmp_path: Path,
+) -> None:
+    system_script = write_fake_script(
+        tmp_path / "usr-local" / "evtx_dump.py",
+        "pass\n",
+        mode=0o644,
+    )
+    parser = find_evtx_dump_parser(
+        module_candidates=(),
+        system_candidates=(system_script,),
     )
 
-    system_binary = write_fake_binary(tmp_path / "usr-local" / "evtx_dump.py", "pass\n")
-    assert (
-        find_evtx_dump_binary(
-            path_env="",
-            home=tmp_path / "empty-home",
-            system_candidates=(system_binary,),
-        )
-        == system_binary
-    )
+    assert parser is not None
+    assert parser.resolution == "trusted_python_script"
+    assert find_evtx_dump_binary(
+        path_env=str(tmp_path / "path-bin"),
+        home=tmp_path / "home",
+        system_candidates=(system_script,),
+    ) == system_script
+    assert evtx_dump_command(parser, Path("/evidence/security.evtx")) == [
+        sys.executable,
+        str(system_script),
+        "/evidence/security.evtx",
+    ]
 
 
 def test_parse_evtx_real_returns_failure_when_binary_missing(
@@ -92,7 +122,7 @@ def test_parse_evtx_real_returns_failure_when_binary_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store, evidence_id = register(tmp_path, "sample.evtx", b"not really evtx")
-    monkeypatch.setattr("sift_crs.tools.find_evtx_dump_binary", lambda: None)
+    monkeypatch.setattr("sift_crs.tools.find_evtx_dump_parser", lambda: None)
 
     tool_run = builtin_tool_registry().run(
         "parse_evtx_real",
@@ -130,13 +160,20 @@ def test_parse_evtx_real_returns_failure_for_subprocess_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    binary = write_fake_binary(
-        tmp_path / "bin" / "evtx_dump",
+    script = write_fake_script(
+        tmp_path / "trusted" / "evtx_dump.py",
         "import sys\nsys.stderr.write('not an evtx\\n')\nsys.exit(7)\n",
     )
     store, evidence_id = register(tmp_path, "bad.evtx", b"tiny non-evtx fixture")
-    monkeypatch.setenv("PATH", str(binary.parent))
-    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setattr(
+        "sift_crs.tools.find_evtx_dump_parser",
+        lambda: EvtxDumpParser(
+            command_prefix=[sys.executable, str(script)],
+            display_name="evtx_dump.py",
+            binary=str(script),
+            resolution="trusted_python_script",
+        ),
+    )
 
     tool_run = builtin_tool_registry().run(
         "parse_evtx_real",
@@ -156,8 +193,8 @@ def test_parse_evtx_real_parses_evtx_dump_xml_from_registered_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    binary = write_fake_binary(
-        tmp_path / "bin" / "evtx_dump",
+    script = write_fake_script(
+        tmp_path / "trusted" / "evtx_dump.py",
         """print('''<?xml version="1.0" encoding="utf-8"?>
 <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event" offset="4096">
   <System>
@@ -171,8 +208,15 @@ def test_parse_evtx_real_parses_evtx_dump_xml_from_registered_evidence(
 """,
     )
     store, evidence_id = register(tmp_path, "sample.evtx", b"fake evtx bytes")
-    monkeypatch.setenv("PATH", str(binary.parent))
-    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setattr(
+        "sift_crs.tools.find_evtx_dump_parser",
+        lambda: EvtxDumpParser(
+            command_prefix=[sys.executable, str(script)],
+            display_name="evtx_dump.py",
+            binary=str(script),
+            resolution="trusted_python_script",
+        ),
+    )
 
     tool_run = builtin_tool_registry().run(
         "parse_evtx_real",
@@ -193,12 +237,108 @@ def test_parse_evtx_real_parses_evtx_dump_xml_from_registered_evidence(
             "timestamp": "2024-01-02T03:04:05.000000Z",
             "source": {
                 "record_number": 123,
-                "record_offset": 4096,
             },
         }
     ]
     assert artifact["evidence_id"] == evidence_id
+    assert artifact["source_sha256"] == sha256_file(tmp_path / "sample.evtx")
     assert "path" not in artifact
+
+
+def test_parse_evtx_real_fails_when_registered_evidence_hash_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, evidence_id = register(tmp_path, "sample.evtx", b"original evtx bytes")
+    evidence_path = tmp_path / "sample.evtx"
+    evidence_path.write_bytes(b"tampered evtx bytes")
+    monkeypatch.setattr("sift_crs.tools.find_evtx_dump_parser", lambda: None)
+
+    tool_run = builtin_tool_registry().run(
+        "parse_evtx_real",
+        {"case_id": store.case_id, "evidence_id": evidence_id},
+        store,
+        tool_run_id="tool-run-hash-mismatch",
+    )
+
+    validate_json(tool_run, SCHEMA_ROOT / "tool-run.schema.json")
+    assert tool_run["status"] == "failure"
+    artifact = read_json(Path(tool_run["output_path"]))
+    current_sha256 = sha256_file(evidence_path)
+    assert artifact["error"]["type"] == "evidence_hash_mismatch"
+    assert artifact["source_sha256"] == current_sha256
+    assert artifact["error"]["observed_sha256"] == current_sha256
+    assert artifact["error"]["registered_sha256"] != current_sha256
+
+
+def test_parse_evtx_real_fails_when_streamed_output_exceeds_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = write_fake_script(
+        tmp_path / "trusted" / "evtx_dump.py",
+        "import sys\nsys.stdout.write('x' * 4096)\n",
+    )
+    store, evidence_id = register(tmp_path, "sample.evtx", b"fake evtx bytes")
+    monkeypatch.setattr(
+        "sift_crs.tools.find_evtx_dump_parser",
+        lambda: EvtxDumpParser(
+            command_prefix=[sys.executable, str(script)],
+            display_name="evtx_dump.py",
+            binary=str(script),
+            resolution="trusted_python_script",
+        ),
+    )
+
+    tool_run = builtin_tool_registry().run(
+        "parse_evtx_real",
+        {
+            "case_id": store.case_id,
+            "evidence_id": evidence_id,
+            "max_output_bytes": 1024,
+        },
+        store,
+        tool_run_id="tool-run-output-too-large",
+    )
+
+    assert tool_run["status"] == "failure"
+    artifact = read_json(Path(tool_run["output_path"]))
+    assert artifact["error"]["type"] == "output_too_large"
+
+
+def test_parse_evtx_real_uses_configurable_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = write_fake_script(
+        tmp_path / "trusted" / "evtx_dump.py",
+        "import time\ntime.sleep(2)\n",
+    )
+    store, evidence_id = register(tmp_path, "sample.evtx", b"fake evtx bytes")
+    monkeypatch.setattr(
+        "sift_crs.tools.find_evtx_dump_parser",
+        lambda: EvtxDumpParser(
+            command_prefix=[sys.executable, str(script)],
+            display_name="evtx_dump.py",
+            binary=str(script),
+            resolution="trusted_python_script",
+        ),
+    )
+
+    tool_run = builtin_tool_registry().run(
+        "parse_evtx_real",
+        {
+            "case_id": store.case_id,
+            "evidence_id": evidence_id,
+            "timeout_seconds": 1,
+        },
+        store,
+        tool_run_id="tool-run-timeout",
+    )
+
+    assert tool_run["status"] == "failure"
+    artifact = read_json(Path(tool_run["output_path"]))
+    assert artifact["error"]["type"] == "subprocess_timeout"
 
 
 def test_parse_evtx_real_live_sample_if_available(tmp_path: Path) -> None:

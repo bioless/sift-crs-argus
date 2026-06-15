@@ -49,3 +49,27 @@
   schema-validated artifact schemas. The existing tool-run contract and
   verifier checks are now stricter, and adding artifact schemas would be a
   larger contract expansion than this review required.
+
+## PR #6 review responses
+
+- P1 integrity: `parse_evtx_real` now re-hashes the registered EVTX file before
+  parser resolution or parsing. A mismatch returns a failed tool-run with an
+  `evidence_hash_mismatch` artifact containing the freshly observed SHA-256 and
+  the registered ledger SHA-256. Successful and failed real-parser artifacts use
+  the freshly computed `source_sha256`.
+- P1 supply-chain: parser resolution no longer searches `PATH` or
+  `~/.local/bin`. The documented order is current-interpreter module execution
+  first, then trusted absolute `/usr/local/bin/evtx_dump.py`, then trusted
+  absolute `/usr/local/bin/evtx_dump`.
+- P1 robustness: subprocess stdout is streamed to files under the tool-run
+  directory instead of buffered in memory. `max_output_bytes` is configurable and
+  produces an `output_too_large` failure artifact when exceeded.
+- P2 timeout: `timeout_seconds` is now a typed input with a one-hour default.
+  Timeout failures return structured `subprocess_timeout` artifacts.
+- P2 correctness: real EVTX records now document and emit
+  `source.record_number` only. `record_offset` was removed because standard
+  python-evtx XML does not expose a reliable offset.
+- Lookup fallback: trusted readable non-executable `evtx_dump.py` scripts are
+  run with `sys.executable`, so `/usr/local/bin/evtx_dump.py` does not need the
+  executable bit.
+- Test portability: fake parser helpers now use `#!/usr/bin/env python3`.
