@@ -40,6 +40,8 @@
         "finding_verifier_decision",
         "findings_written",
         "ledger_written",
+        "report_generated",
+        "audit_package_exported",
         "self_correction_iteration",
         "self_correction_trace_written",
         "tool_run_started",

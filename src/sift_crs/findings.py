@@ -296,6 +296,17 @@ class DeterministicVerifier:
             artifact_type,
             candidate.claim_type,
         )
+        if status in {"verified", "downgraded"}:
+            content_supported, content_note = claim_content_support_decision(
+                artifact,
+                candidate.claim_type,
+                candidate.claim,
+            )
+            if not content_supported:
+                notes.append(support_note)
+                notes.append(content_note)
+                return self._decision(candidate, "rejected", "rejected", notes)
+            notes.append(content_note)
         notes.append(support_note)
         return self._decision(candidate, status, confidence, notes)
 
@@ -442,6 +453,66 @@ def artifact_support_decision(
     )
 
 
+def claim_content_support_decision(
+    artifact: dict[str, Any],
+    claim_type: str,
+    claim: str,
+) -> tuple[bool, str]:
+    artifact_type = artifact.get("artifact_type")
+    claim_executables = _extract_executable_names(claim)
+
+    if artifact_type == "prefetch":
+        program_names = {
+            str(program.get("program_name", "")).lower()
+            for program in artifact.get("programs", [])
+            if program.get("program_name")
+        }
+        if not program_names:
+            return False, "Prefetch artifact contains no program records."
+        if claim_executables and program_names.isdisjoint(claim_executables):
+            return (
+                False,
+                "Claim executable name is absent from Prefetch program records.",
+            )
+        return True, "Claim content is consistent with Prefetch program records."
+
+    if artifact_type == "registry_run_key" and claim_type == "persistence":
+        run_keys = artifact.get("run_keys", [])
+        run_key_text = {
+            str(value).lower()
+            for item in run_keys
+            for value in (item.get("value_name"), item.get("command"))
+            if value
+        }
+        if not run_key_text:
+            return False, "Registry Run key artifact contains no run key records."
+        if claim_executables and not any(
+            executable in value
+            for executable in claim_executables
+            for value in run_key_text
+        ):
+            return (
+                False,
+                "Claim executable name is absent from Registry Run key records.",
+            )
+        return True, "Claim content is consistent with Registry Run key records."
+
+    if artifact_type == "evtx" and claim_type == "windows_event":
+        event_ids = {
+            record.get("event_id")
+            for record in artifact.get("records", [])
+            if record.get("event_id") is not None
+        }
+        if not event_ids:
+            return False, "EVTX artifact contains no event records."
+        claim_numbers = _extract_integers(claim)
+        if claim_numbers and event_ids.isdisjoint(claim_numbers):
+            return False, "Claim event ID is absent from EVTX records."
+        return True, "Claim content is consistent with EVTX records."
+
+    return True, "No additional deterministic content check is defined."
+
+
 def reportable_findings(findings: Iterable[Finding | dict[str, Any]]) -> list[Finding]:
     return [
         finding
@@ -471,6 +542,14 @@ def default_finding_id(seed: str | None = None) -> str:
 
 def _known_value(value: Any, allowed: set[str], default: str) -> str:
     return value if isinstance(value, str) and value in allowed else default
+
+
+def _extract_executable_names(text: str) -> set[str]:
+    return {match.lower() for match in re.findall(r"\b[A-Za-z0-9_.-]+\.exe\b", text)}
+
+
+def _extract_integers(text: str) -> set[int]:
+    return {int(match) for match in re.findall(r"\b\d+\b", text)}
 
 
 def _as_dict(finding: Finding | dict[str, Any]) -> dict[str, Any]:

@@ -123,10 +123,23 @@ report-facing findings are limited to `verified`, `downgraded`, or
 `evtx_dump`. It accepts only a registered `evidence_id`; raw evidence paths are
 rejected by the input schema.
 
-The wrapper looks for `evtx_dump` or `evtx_dump.py` on `PATH`, then in
-`~/.local/bin`, then at `/usr/local/bin/evtx_dump.py`. It runs the binary as a
-read-only subprocess against the registered evidence path and writes normalized
-JSON only under the case analysis `tool_runs/` directory.
+Before invoking the parser, the wrapper re-hashes the registered evidence file.
+If the current on-disk SHA-256 differs from the evidence ledger hash, the
+tool-run returns `status: failure` and writes a structured
+`evidence_hash_mismatch` artifact that records the freshly computed hash.
+
+Parser resolution avoids attacker-influenced `PATH` lookup. Resolution order is:
+
+1. `sys.executable -m <python-evtx evtx_dump module>` for known module names.
+2. Trusted absolute `/usr/local/bin/evtx_dump.py`, run via `sys.executable`.
+3. Trusted absolute `/usr/local/bin/evtx_dump`, only when it is executable.
+
+Readable non-executable Python scripts at the trusted absolute location are run
+through the current interpreter. `PATH` and `~/.local/bin` are not searched.
+
+The subprocess stdout is streamed to a temp file under the tool-run directory,
+bounded by `max_output_bytes`, and parsed from disk. Runtime is bounded by the
+input `timeout_seconds`, which defaults to one hour for large forensic logs.
 
 Example:
 
@@ -143,7 +156,12 @@ from sift_crs.tools import builtin_tool_registry
 store = CaseStore(Path("analysis"), "case-001")
 tool_run = builtin_tool_registry().run(
     "parse_evtx_real",
-    {"case_id": "case-001", "evidence_id": "ev-security"},
+    {
+        "case_id": "case-001",
+        "evidence_id": "ev-security",
+        "timeout_seconds": 3600,
+        "max_output_bytes": 536870912,
+    },
     store,
 )
 print(tool_run["status"])
@@ -153,9 +171,12 @@ PY
 
 The parser output contains `artifact_type`, `evidence_id`, source SHA-256,
 record count, and normalized records with EventID, channel, provider, timestamp,
-and source record metadata. If `evtx_dump` is missing, the file is empty, the
-input is not `.evtx`, or the subprocess fails, the typed tool-run returns
-`status: failure` and writes a structured failure artifact instead of crashing.
+and `source.record_number` from the EVTX `EventRecordID`. It does not advertise
+byte offsets because standard python-evtx XML does not expose a reliable record
+offset. If `evtx_dump` is missing, the file is empty, the input is not `.evtx`,
+the subprocess exceeds its timeout or output cap, or parsing fails, the typed
+tool-run returns `status: failure` and writes a structured failure artifact
+instead of crashing.
 
 ## Self-Correction Demo
 

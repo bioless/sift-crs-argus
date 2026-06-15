@@ -3,22 +3,37 @@ from __future__ import annotations
 import json
 import os
 import re
+import site
 import subprocess
 import sys
+import sysconfig
+import time
 import uuid
 from dataclasses import dataclass
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Callable
 from xml.etree import ElementTree
 
 from sift_crs.audit import utc_now_iso
-from sift_crs.evidence import CaseStore, EvidenceEntry
+from sift_crs.evidence import CaseStore, EvidenceEntry, sha256_file, validate_identifier
 from sift_crs.schema_validation import PROJECT_ROOT, SCHEMA_ROOT, load_json, validate_json
 
 
 ToolHandler = Callable[[dict[str, Any], "ToolContext"], "ToolHandlerResult"]
-EVTX_DUMP_NAMES = ("evtx_dump", "evtx_dump.py")
-EVTX_DUMP_SYSTEM_CANDIDATES = (Path("/usr/local/bin/evtx_dump.py"),)
+EVTX_DUMP_MODULE_CANDIDATES = (
+    "scripts.evtx_dump",
+    "Evtx.scripts.evtx_dump",
+    "evtx_dump",
+)
+EVTX_DUMP_SYSTEM_CANDIDATES = (
+    Path("/usr/local/bin/evtx_dump.py"),
+    Path("/usr/local/bin/evtx_dump"),
+)
+EVTX_DEFAULT_TIMEOUT_SECONDS = 3600
+EVTX_DEFAULT_MAX_OUTPUT_BYTES = 512 * 1024 * 1024
+EVTX_STREAM_POLL_SECONDS = 0.05
+EVTX_STDERR_PREVIEW_BYTES = 8192
 
 
 class ToolError(Exception):
@@ -69,6 +84,26 @@ class ToolContext:
             json.dump(payload, handle, indent=2, sort_keys=True)
             handle.write("\n")
         return destination
+
+
+@dataclass(frozen=True)
+class EvtxDumpParser:
+    command_prefix: list[str]
+    display_name: str
+    binary: str
+    resolution: str
+
+    def command(self, evidence_path: Path) -> list[str]:
+        return [*self.command_prefix, str(evidence_path)]
+
+
+@dataclass(frozen=True)
+class EvtxDumpRunResult:
+    returncode: int | None
+    stdout_path: Path
+    stderr: str
+    failure_type: str | None = None
+    failure_message: str | None = None
 
 
 class ToolRegistry:
@@ -125,6 +160,7 @@ class ToolRegistry:
         tool_run_id: str | None = None,
     ) -> dict[str, Any]:
         tool_run_id = tool_run_id or default_tool_run_id(tool_name)
+        validate_identifier(tool_run_id, "tool_run_id")
         if tool_name not in self._tools:
             case_store.log.append(
                 case_id=case_store.case_id,
@@ -316,12 +352,44 @@ def parse_evtx_real(
 ) -> ToolHandlerResult:
     evidence = context.get_evidence_entry(tool_input["evidence_id"])
     output_name = "parsed_evtx_real.json"
+    evidence_path = Path(evidence.path)
+    current_sha256 = sha256_file(evidence_path)
+    timeout_seconds = tool_input.get(
+        "timeout_seconds",
+        EVTX_DEFAULT_TIMEOUT_SECONDS,
+    )
+    max_output_bytes = tool_input.get(
+        "max_output_bytes",
+        EVTX_DEFAULT_MAX_OUTPUT_BYTES,
+    )
+
+    if current_sha256 != evidence.sha256:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            source_sha256=current_sha256,
+            error_type="evidence_hash_mismatch",
+            message=(
+                "registered evidence SHA-256 does not match current on-disk "
+                "bytes"
+            ),
+            registered_sha256=evidence.sha256,
+            observed_sha256=current_sha256,
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=["evidence hash mismatch"],
+        )
 
     if evidence.size_bytes == 0:
         output_path = write_evtx_failure(
             context,
             evidence,
             output_name,
+            source_sha256=current_sha256,
             error_type="empty_file",
             message="registered evidence is empty",
         )
@@ -332,11 +400,12 @@ def parse_evtx_real(
             warnings=["empty file"],
         )
 
-    if Path(evidence.path).suffix.lower() != ".evtx":
+    if evidence_path.suffix.lower() != ".evtx":
         output_path = write_evtx_failure(
             context,
             evidence,
             output_name,
+            source_sha256=current_sha256,
             error_type="invalid_extension",
             message="registered evidence path does not have a .evtx suffix",
         )
@@ -347,16 +416,18 @@ def parse_evtx_real(
             warnings=["input is not a .evtx file"],
         )
 
-    binary = find_evtx_dump_binary()
-    if binary is None:
+    parser = find_evtx_dump_parser()
+    if parser is None:
         output_path = write_evtx_failure(
             context,
             evidence,
             output_name,
+            source_sha256=current_sha256,
             error_type="binary_not_found",
             message=(
-                "evtx_dump was not found on PATH, ~/.local/bin, or "
-                "/usr/local/bin/evtx_dump.py"
+                "python-evtx evtx_dump was not importable via the current "
+                "Python interpreter and no trusted absolute evtx_dump script "
+                "was found"
             ),
         )
         return ToolHandlerResult(
@@ -366,38 +437,41 @@ def parse_evtx_real(
             warnings=["evtx_dump not found"],
         )
 
-    command = evtx_dump_command(binary, Path(evidence.path))
-    try:
-        completed = subprocess.run(
-            command,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except OSError as exc:
+    command = parser.command(evidence_path)
+    stdout_path = context.output_dir / "evtx_dump_stdout.xml"
+    stderr_path = context.output_dir / "evtx_dump_stderr.txt"
+    run_result = run_evtx_dump_to_temp_file(
+        command,
+        stdout_path=stdout_path,
+        stderr_path=stderr_path,
+        timeout_seconds=timeout_seconds,
+        max_output_bytes=max_output_bytes,
+    )
+    if run_result.failure_type == "subprocess_error":
         output_path = write_evtx_failure(
             context,
             evidence,
             output_name,
-            error_type="subprocess_error",
-            message=str(exc),
-            binary=str(binary),
+            source_sha256=current_sha256,
+            error_type=run_result.failure_type,
+            message=run_result.failure_message or "evtx_dump subprocess error",
+            parser=parser,
         )
         return ToolHandlerResult(
             status="failure",
             output_path=output_path,
             evidence_ids=[evidence.evidence_id],
-            warnings=[f"evtx_dump subprocess error: {exc}"],
+            warnings=[run_result.failure_message or "evtx_dump subprocess error"],
         )
-    except subprocess.TimeoutExpired as exc:
+    if run_result.failure_type == "subprocess_timeout":
         output_path = write_evtx_failure(
             context,
             evidence,
             output_name,
-            error_type="subprocess_timeout",
-            message=str(exc),
-            binary=str(binary),
+            source_sha256=current_sha256,
+            error_type=run_result.failure_type,
+            message=run_result.failure_message or "evtx_dump timed out",
+            parser=parser,
         )
         return ToolHandlerResult(
             status="failure",
@@ -405,34 +479,52 @@ def parse_evtx_real(
             evidence_ids=[evidence.evidence_id],
             warnings=["evtx_dump timed out"],
         )
-
-    stderr = completed.stderr.strip()
-    if completed.returncode != 0:
+    if run_result.failure_type == "output_too_large":
         output_path = write_evtx_failure(
             context,
             evidence,
             output_name,
-            error_type="subprocess_error",
-            message=stderr or f"evtx_dump exited with code {completed.returncode}",
-            binary=str(binary),
-            returncode=completed.returncode,
+            source_sha256=current_sha256,
+            error_type=run_result.failure_type,
+            message=run_result.failure_message or "evtx_dump output exceeded limit",
+            parser=parser,
         )
         return ToolHandlerResult(
             status="failure",
             output_path=output_path,
             evidence_ids=[evidence.evidence_id],
-            warnings=[stderr or f"evtx_dump exited with code {completed.returncode}"],
+            warnings=["evtx_dump output exceeded max_output_bytes"],
         )
 
-    stdout = completed.stdout.strip()
-    if not stdout:
+    stderr = run_result.stderr.strip()
+    if run_result.returncode != 0:
+        returncode = run_result.returncode if run_result.returncode is not None else -1
         output_path = write_evtx_failure(
             context,
             evidence,
             output_name,
+            source_sha256=current_sha256,
+            error_type="subprocess_error",
+            message=stderr or f"evtx_dump exited with code {returncode}",
+            parser=parser,
+            returncode=returncode,
+        )
+        return ToolHandlerResult(
+            status="failure",
+            output_path=output_path,
+            evidence_ids=[evidence.evidence_id],
+            warnings=[stderr or f"evtx_dump exited with code {returncode}"],
+        )
+
+    if run_result.stdout_path.stat().st_size == 0:
+        output_path = write_evtx_failure(
+            context,
+            evidence,
+            output_name,
+            source_sha256=current_sha256,
             error_type="empty_output",
             message="evtx_dump produced no XML records",
-            binary=str(binary),
+            parser=parser,
         )
         return ToolHandlerResult(
             status="failure",
@@ -442,15 +534,19 @@ def parse_evtx_real(
         )
 
     try:
-        records = parse_evtx_xml_records(stdout)
+        records = parse_evtx_xml_records_file(
+            run_result.stdout_path,
+            context.output_dir / "evtx_dump_wrapped.xml",
+        )
     except ElementTree.ParseError as exc:
         output_path = write_evtx_failure(
             context,
             evidence,
             output_name,
+            source_sha256=current_sha256,
             error_type="invalid_evtx_or_xml",
             message=str(exc),
-            binary=str(binary),
+            parser=parser,
         )
         return ToolHandlerResult(
             status="failure",
@@ -464,9 +560,10 @@ def parse_evtx_real(
             context,
             evidence,
             output_name,
+            source_sha256=current_sha256,
             error_type="no_event_records",
             message="evtx_dump output contained no Event records",
-            binary=str(binary),
+            parser=parser,
         )
         return ToolHandlerResult(
             status="failure",
@@ -478,11 +575,12 @@ def parse_evtx_real(
     payload = {
         "artifact_type": "evtx",
         "parser": {
-            "name": "evtx_dump",
-            "binary": str(binary),
+            "name": parser.display_name,
+            "binary": parser.binary,
+            "resolution": parser.resolution,
         },
         "evidence_id": evidence.evidence_id,
-        "source_sha256": evidence.sha256,
+        "source_sha256": current_sha256,
         "record_count": len(records),
         "records": records,
     }
@@ -502,26 +600,99 @@ def find_evtx_dump_binary(
     *,
     path_env: str | None = None,
     home: Path | None = None,
-    system_candidates: tuple[Path, ...] = EVTX_DUMP_SYSTEM_CANDIDATES,
+    system_candidates: tuple[Path, ...] | None = None,
 ) -> Path | None:
-    path_env = os.environ.get("PATH", "") if path_env is None else path_env
-    for directory in path_env.split(os.pathsep):
-        if not directory:
+    _ = path_env, home
+    parser = find_evtx_dump_parser(
+        module_candidates=(),
+        system_candidates=system_candidates,
+    )
+    if parser is None or parser.resolution == "python_module":
+        return None
+    return Path(parser.binary)
+
+
+def find_evtx_dump_parser(
+    *,
+    path_env: str | None = None,
+    home: Path | None = None,
+    module_candidates: tuple[str, ...] = EVTX_DUMP_MODULE_CANDIDATES,
+    system_candidates: tuple[Path, ...] | None = None,
+) -> EvtxDumpParser | None:
+    _ = path_env, home
+    for module_name in module_candidates:
+        if is_importable_module(module_name):
+            return EvtxDumpParser(
+                command_prefix=[sys.executable, "-m", module_name],
+                display_name="python-evtx evtx_dump",
+                binary=sys.executable,
+                resolution="python_module",
+            )
+
+    candidates = (
+        EVTX_DUMP_SYSTEM_CANDIDATES
+        if system_candidates is None
+        else system_candidates
+    )
+    for candidate in candidates:
+        parser = evtx_dump_parser_from_trusted_path(candidate)
+        if parser is not None:
+            return parser
+    return None
+
+
+def is_importable_module(module_name: str) -> bool:
+    try:
+        spec = find_spec(module_name)
+    except (ImportError, AttributeError, ValueError):
+        return False
+    if spec is None or spec.origin is None:
+        return False
+    if spec.origin in {"built-in", "frozen"}:
+        return True
+    origin = Path(spec.origin).resolve(strict=False)
+    return any(
+        origin == root or root in origin.parents
+        for root in trusted_python_module_roots()
+    )
+
+
+def trusted_python_module_roots() -> tuple[Path, ...]:
+    raw_roots = [
+        sysconfig.get_path("stdlib"),
+        sysconfig.get_path("platstdlib"),
+        sysconfig.get_path("purelib"),
+        sysconfig.get_path("platlib"),
+        site.getusersitepackages(),
+        *site.getsitepackages(),
+    ]
+    roots: list[Path] = []
+    for raw_root in raw_roots:
+        if raw_root is None:
             continue
-        for name in EVTX_DUMP_NAMES:
-            candidate = Path(directory) / name
-            if is_executable_file(candidate):
-                return candidate
+        root = Path(raw_root).resolve(strict=False)
+        if root not in roots:
+            roots.append(root)
+    return tuple(roots)
 
-    home = Path.home() if home is None else home
-    for name in EVTX_DUMP_NAMES:
-        candidate = home / ".local" / "bin" / name
-        if is_executable_file(candidate):
-            return candidate
 
-    for candidate in system_candidates:
-        if is_executable_file(candidate):
-            return candidate
+def evtx_dump_parser_from_trusted_path(path: Path) -> EvtxDumpParser | None:
+    if not path.is_absolute():
+        return None
+    if is_readable_python_script(path):
+        return EvtxDumpParser(
+            command_prefix=[sys.executable, str(path)],
+            display_name="evtx_dump.py",
+            binary=str(path),
+            resolution="trusted_python_script",
+        )
+    if is_executable_file(path):
+        return EvtxDumpParser(
+            command_prefix=[str(path)],
+            display_name="evtx_dump",
+            binary=str(path),
+            resolution="trusted_executable_path",
+        )
     return None
 
 
@@ -529,10 +700,97 @@ def is_executable_file(path: Path) -> bool:
     return path.is_file() and os.access(path, os.X_OK)
 
 
-def evtx_dump_command(binary: Path, evidence_path: Path) -> list[str]:
-    if os.access(binary, os.X_OK):
-        return [str(binary), str(evidence_path)]
-    return [sys.executable, str(binary), str(evidence_path)]
+def is_readable_python_script(path: Path) -> bool:
+    return (
+        path.is_file()
+        and path.suffix == ".py"
+        and os.access(path, os.R_OK)
+    )
+
+
+def evtx_dump_command(
+    parser_or_binary: EvtxDumpParser | Path,
+    evidence_path: Path,
+) -> list[str]:
+    if isinstance(parser_or_binary, EvtxDumpParser):
+        return parser_or_binary.command(evidence_path)
+    parser = evtx_dump_parser_from_trusted_path(parser_or_binary)
+    if parser is None:
+        raise ValueError(f"untrusted or unusable evtx_dump path: {parser_or_binary}")
+    return parser.command(evidence_path)
+
+
+def run_evtx_dump_to_temp_file(
+    command: list[str],
+    *,
+    stdout_path: Path,
+    stderr_path: Path,
+    timeout_seconds: int | float,
+    max_output_bytes: int,
+) -> EvtxDumpRunResult:
+    stdout_path.parent.mkdir(parents=True, exist_ok=True)
+    stderr_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with stdout_path.open("wb") as stdout_handle, stderr_path.open(
+            "wb"
+        ) as stderr_handle:
+            process = subprocess.Popen(
+                command,
+                stdout=stdout_handle,
+                stderr=stderr_handle,
+            )
+            deadline = time.monotonic() + float(timeout_seconds)
+            while True:
+                returncode = process.poll()
+                if stdout_path.exists() and stdout_path.stat().st_size > max_output_bytes:
+                    process.kill()
+                    process.wait()
+                    return EvtxDumpRunResult(
+                        returncode=process.returncode,
+                        stdout_path=stdout_path,
+                        stderr=read_text_preview(stderr_path),
+                        failure_type="output_too_large",
+                        failure_message=(
+                            "evtx_dump stdout exceeded max_output_bytes "
+                            f"({max_output_bytes})"
+                        ),
+                    )
+                if returncode is not None:
+                    break
+                if time.monotonic() > deadline:
+                    process.kill()
+                    process.wait()
+                    return EvtxDumpRunResult(
+                        returncode=process.returncode,
+                        stdout_path=stdout_path,
+                        stderr=read_text_preview(stderr_path),
+                        failure_type="subprocess_timeout",
+                        failure_message=(
+                            "evtx_dump exceeded timeout_seconds "
+                            f"({timeout_seconds})"
+                        ),
+                    )
+                time.sleep(EVTX_STREAM_POLL_SECONDS)
+    except OSError as exc:
+        return EvtxDumpRunResult(
+            returncode=None,
+            stdout_path=stdout_path,
+            stderr="",
+            failure_type="subprocess_error",
+            failure_message=str(exc),
+        )
+
+    return EvtxDumpRunResult(
+        returncode=returncode,
+        stdout_path=stdout_path,
+        stderr=read_text_preview(stderr_path),
+    )
+
+
+def read_text_preview(path: Path, limit: int = EVTX_STDERR_PREVIEW_BYTES) -> str:
+    if not path.exists():
+        return ""
+    return path.read_bytes()[:limit].decode("utf-8", errors="replace")
 
 
 def write_evtx_failure(
@@ -540,29 +798,38 @@ def write_evtx_failure(
     evidence: EvidenceEntry,
     output_name: str,
     *,
+    source_sha256: str,
     error_type: str,
     message: str,
-    binary: str | None = None,
+    parser: EvtxDumpParser | None = None,
     returncode: int | None = None,
+    registered_sha256: str | None = None,
+    observed_sha256: str | None = None,
 ) -> Path:
     error: dict[str, Any] = {
         "type": error_type,
         "message": message,
     }
-    if binary is not None:
-        error["binary"] = binary
+    if parser is not None:
+        error["binary"] = parser.binary
+        error["parser_resolution"] = parser.resolution
     if returncode is not None:
         error["returncode"] = returncode
+    if registered_sha256 is not None:
+        error["registered_sha256"] = registered_sha256
+    if observed_sha256 is not None:
+        error["observed_sha256"] = observed_sha256
     return context.write_json(
         output_name,
         {
             "artifact_type": "evtx",
             "parser": {
-                "name": "evtx_dump",
-                "binary": binary,
+                "name": parser.display_name if parser is not None else "evtx_dump",
+                "binary": parser.binary if parser is not None else None,
+                "resolution": parser.resolution if parser is not None else None,
             },
             "evidence_id": evidence.evidence_id,
-            "source_sha256": evidence.sha256,
+            "source_sha256": source_sha256,
             "status": "failure",
             "record_count": 0,
             "records": [],
@@ -581,6 +848,29 @@ def parse_evtx_xml_records(xml_text: str) -> list[dict[str, Any]]:
         ]
 
     return [normalize_evtx_event(event) for event in events]
+
+
+def parse_evtx_xml_records_file(
+    xml_path: Path,
+    wrapped_xml_path: Path,
+) -> list[dict[str, Any]]:
+    wrap_evtx_xml_output(xml_path, wrapped_xml_path)
+    records: list[dict[str, Any]] = []
+    for _event, element in ElementTree.iterparse(wrapped_xml_path, events=("end",)):
+        if local_name(element.tag) == "Event":
+            records.append(normalize_evtx_event(element))
+            element.clear()
+    return records
+
+
+def wrap_evtx_xml_output(xml_path: Path, wrapped_xml_path: Path) -> None:
+    with xml_path.open("rb") as source, wrapped_xml_path.open("wb") as destination:
+        destination.write(b"<Events>\n")
+        for line in source:
+            if line.lstrip().startswith(b"<?xml"):
+                continue
+            destination.write(line)
+        destination.write(b"\n</Events>\n")
 
 
 def parse_evtx_xml_document(xml_text: str) -> ElementTree.Element:
@@ -611,9 +901,6 @@ def normalize_evtx_event(event: ElementTree.Element) -> dict[str, Any]:
         "timestamp": timestamp,
         "source": {
             "record_number": coerce_int(record_number),
-            "record_offset": coerce_int(
-                event.attrib.get("offset") or event.attrib.get("record_offset")
-            ),
         },
     }
 

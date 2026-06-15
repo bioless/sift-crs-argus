@@ -17,6 +17,20 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "timeout_seconds": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 86400,
+      "default": 3600,
+      "description": "Maximum parser subprocess runtime in seconds. Defaults to one hour for forensic-scale EVTX files."
+    },
+    "max_output_bytes": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 10737418240,
+      "default": 536870912,
+      "description": "Maximum evtx_dump stdout bytes retained for parsing before the run fails with output_too_large."
     }
   },
   "additionalProperties": false

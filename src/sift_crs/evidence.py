@@ -10,6 +10,7 @@ from sift_crs.audit import ExecutionLog, utc_now_iso
 
 
 BUFFER_SIZE = 1024 * 1024
+IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class CaseStore:
     """Case-scoped storage for Phase 1/2 ledgers and execution logs."""
 
     def __init__(self, analysis_root: Path, case_id: str):
+        validate_identifier(case_id, "case_id")
         self.analysis_root = analysis_root
         self.case_id = case_id
         self.case_dir = analysis_root / case_id
@@ -87,6 +89,7 @@ class CaseStore:
         digest = sha256_file(resolved_path)
         size_bytes = resolved_path.stat().st_size
         evidence_id = evidence_id or default_evidence_id(resolved_path, digest)
+        validate_identifier(evidence_id, "evidence_id")
         entry = EvidenceEntry(
             evidence_id=evidence_id,
             case_id=self.case_id,
@@ -200,6 +203,13 @@ def default_evidence_id(path: Path, digest: str) -> str:
     stem = path.stem.lower()
     slug = re.sub(r"[^a-z0-9._-]+", "-", stem).strip("-") or "evidence"
     return f"ev-{slug}-{digest[:12]}"
+
+
+def validate_identifier(value: str, field_name: str) -> None:
+    if not isinstance(value, str) or not value or IDENTIFIER_RE.fullmatch(value) is None:
+        raise ValueError(
+            f"{field_name} must match ^[A-Za-z0-9._:-]+$ and must not be empty"
+        )
 
 
 def _same_evidence(existing: EvidenceEntry, candidate: EvidenceEntry) -> bool:

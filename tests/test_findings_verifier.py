@@ -114,6 +114,25 @@ def test_supported_prefetch_program_execution_is_verified_with_resolvable_refs(
     validate_json(decision.to_dict(), SCHEMA_ROOT / "finding.schema.json")
 
 
+def test_prefetch_program_execution_rejects_claim_for_absent_executable(
+    tmp_path: Path,
+) -> None:
+    store, evidence_id = make_store_with_evidence(tmp_path)
+    tool_run = run_prefetch_tool(store, evidence_id)
+    candidate = candidate_from_tool_run(
+        tool_run,
+        finding_id="finding-prefetch-wrong-program",
+        claim="notepad.exe execution was observed in Prefetch output.",
+        claim_type="program_execution",
+    )
+
+    decision = DeterministicVerifier(store).verify(candidate)
+
+    assert decision.status == "rejected"
+    assert decision.confidence == "rejected"
+    assert "absent from Prefetch program records" in decision.verifier_notes[-1]
+
+
 def test_prefetch_persistence_overclaim_is_downgraded(tmp_path: Path) -> None:
     store, evidence_id = make_store_with_evidence(tmp_path)
     tool_run = run_prefetch_tool(store, evidence_id)
